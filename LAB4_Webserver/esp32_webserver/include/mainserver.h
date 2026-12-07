@@ -21,4 +21,5 @@ void connectToWiFi();
 
 void main_server_task(void *pvParameters);
 
+const char *humLevel(float h);
 #endif
