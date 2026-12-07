@@ -7,10 +7,13 @@
 
 #define LED1_PIN 48
 #define LED2_PIN 41
-#ifdef BOOT_PIN
-#undef BOOT_PIN
-#endif
 #define BOOT_PIN 0
+//extern WebServer server;
+
+//extern bool isAPMode;
+
+
+
 
 String mainPage();
 String settingsPage();

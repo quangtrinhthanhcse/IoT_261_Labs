@@ -11,6 +11,14 @@ WebServer server(80);
 unsigned long connect_start_ms = 0;
 bool connecting = false;
 
+enum ConnState { CS_IDLE, CS_CONNECTING, CS_CONNECTED, CS_FAILED };
+static volatile ConnState connState = CS_IDLE;
+static String   newIP = "";
+static bool     connectRequested = false;  // set by /connect, used by main_server_task
+static bool     apPendingOff = false;      // STA connected, AP still up until result delivered
+static bool     resultDelivered = false;   // page has read the "connected" result
+static uint32_t connected_ms = 0;
+static uint32_t delivered_ms = 0;
 
 String mainPage()
 {
@@ -264,14 +272,72 @@ String settingsPage()
     </div>
 
     <script>
-      document.getElementById('wifiForm').onsubmit = function(e){
+      let pollTimer = null;
+      let failCount = 0;
+
+      function setMsg(text) {
+        document.getElementById('msg').innerText = text;
+      }
+
+      function setBusy(busy) {
+        document.querySelector('#wifiForm button[type=submit]').disabled = busy;
+      }
+
+      function stopPolling() {
+        if (pollTimer) {
+          clearInterval(pollTimer);
+          pollTimer = null;
+        }
+        setBusy(false);
+      }
+
+      function pollStatus() {
+        fetch('/status', { cache: 'no-store' })
+          .then(r => r.json())
+          .then(d => {
+            failCount = 0;
+            if (d.state === 'connecting') {
+              setMsg('Connecting...');
+            } else if (d.state === 'connected') {
+              stopPolling();
+              setMsg('Connected. New IP: ' + d.ip +
+                    '\nThe ESP32 access point will now turn off. ' +
+                    'Join the router Wi-Fi and open http://' + d.ip);
+            } else if (d.state === 'failed') {
+              stopPolling();
+              setMsg('Failed. Check the SSID and password, then try again.');
+            }
+          })
+          .catch(() => {
+            // The AP may move channel or drop for a moment, so retry instead of giving up
+            failCount++;
+            if (failCount >= 15) {
+              stopPolling();
+              setMsg('Lost connection to the ESP32. If it connected, it is now on ' +
+                    'the router network. Check its IP in the Serial Monitor.');
+            } else {
+              setMsg('Connecting... (waiting for the ESP32)');
+            }
+          });
+      }
+
+      document.getElementById('wifiForm').onsubmit = function(e) {
         e.preventDefault();
         let ssid = document.getElementById('ssid').value;
         let pass = document.getElementById('pass').value;
-        fetch('/connect?ssid='+encodeURIComponent(ssid)+'&pass='+encodeURIComponent(pass))
-          .then(r=>r.text())
-          .then(msg=>{
-            document.getElementById('msg').innerText = msg;
+        setBusy(true);
+        setMsg('Sending...');
+        failCount = 0;
+        fetch('/connect?ssid=' + encodeURIComponent(ssid) + '&pass=' + encodeURIComponent(pass))
+          .then(r => r.text())
+          .then(msg => {
+            setMsg(msg);
+            if (pollTimer) clearInterval(pollTimer);
+            pollTimer = setInterval(pollStatus, 1000);
+          })
+          .catch(() => {
+            setBusy(false);
+            setMsg('Could not reach the ESP32. Try again.');
           });
       };
     </script>
@@ -289,12 +355,12 @@ void handleToggle()
   if (led == 1)
   {
     led1_state = !led1_state;
-    digitalWrite(LED1_PIN, led1_state ? HIGH : LOW);
+    Serial.println("YOUR CODE TO CONTROL LED1");
   }
   else if (led == 2)
   {
     led2_state = !led2_state;
-    digitalWrite(LED2_PIN, led2_state ? HIGH : LOW);
+    Serial.println("YOUR CODE TO CONTROL LED2");
   }
   server.send(200, "application/json",
               "{\"led1\":\"" + String(led1_state ? "ON" : "OFF") +
@@ -315,11 +381,35 @@ void handleConnect()
 {
   wifi_ssid = server.arg("ssid");
   wifi_password = server.arg("pass");
+  newIP = "";
+  resultDelivered = false;
+  connState = CS_CONNECTING;
+  connectRequested = true;                 // main_server_task does the real work
   server.send(200, "text/plain", "Connecting....");
-  isAPMode = false;
-  connecting = true;
-  connect_start_ms = millis();
-  connectToWiFi();
+}
+
+void handleStatus()
+{
+  String json;
+  switch (connState) {
+    case CS_CONNECTING:
+      json = "{\"state\":\"connecting\"}";
+      break;
+    case CS_CONNECTED:
+      json = "{\"state\":\"connected\",\"ip\":\"" + newIP + "\"}";
+      if (!resultDelivered) {
+        resultDelivered = true;
+        delivered_ms = millis();
+      }
+      break;
+    case CS_FAILED:
+      json = "{\"state\":\"failed\"}";
+      break;
+    default:
+      json = "{\"state\":\"idle\"}";
+  }
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", json);
 }
 
 // ========== WiFi ==========
@@ -330,6 +420,7 @@ void setupServer()
   server.on("/sensors", HTTP_GET, handleSensors);
   server.on("/settings", HTTP_GET, handleSettings);
   server.on("/connect", HTTP_GET, handleConnect);
+  server.on("/status", HTTP_GET, handleStatus); // Added status 
   server.begin();
 }
 
@@ -337,74 +428,97 @@ void startAP()
 {
   WiFi.mode(WIFI_AP);
   if (!WiFi.softAP(ssid.c_str(), password.c_str()))
-    Serial.println("softAP failed (password >= 8?)"); // FIX
+    Serial.println("softAP failed (password >= 8?)");    
   Serial.print("AP IP address: ");
-  Serial.println(WiFi.softAPIP());
+  Serial.println(WiFi.softAPIP());                      
   isAPMode = true;
   connecting = false;
-  isWifiConnected = false; // FIX
+  isWifiConnected = false; 
+  
+  connState = CS_IDLE;
+  connectRequested = false;
+  apPendingOff = false;
+  resultDelivered = false;
 }
+
 
 void connectToWiFi()
 {
-  WiFi.mode(WIFI_STA);
+  WiFi.mode(WIFI_AP_STA);                // keep the AP alive while connecting
+  WiFi.disconnect();                     // clear any previous attempt
   if (wifi_password.isEmpty())
-  {
     WiFi.begin(wifi_ssid.c_str());
-  }
   else
-  {
     WiFi.begin(wifi_ssid.c_str(), wifi_password.c_str());
-  }
   Serial.print("Connecting to: ");
-  Serial.println(wifi_ssid); // FIX: hide password and print newline
+  Serial.println(wifi_ssid);
 }
+
 
 // ========== Main task ==========
 void main_server_task(void *pvParameters)
 {
   pinMode(BOOT_PIN, INPUT_PULLUP);
-  pinMode(LED1_PIN, OUTPUT); // FIX
-  pinMode(LED2_PIN, OUTPUT); // FIX
-
+  pinMode(LED1_PIN, OUTPUT);                     
+  pinMode(LED2_PIN, OUTPUT);                     
+ 
   startAP();
-  setupServer(); // FIX: call once
-
-  while (1)
-  {
+  setupServer();                                 
+ 
+  while (1) {
     server.handleClient();
 
-    // BOOT Button to switch to AP Mode
-    if (digitalRead(BOOT_PIN) == LOW)
-    {
-      vTaskDelay(pdMS_TO_TICKS(100)); // debounce
-      if (digitalRead(BOOT_PIN) == LOW && !isAPMode)
-      {
-        startAP(); // FIX: do not re-call setupServer()
-      }
+    // BOOT button -> back to AP mode 
+    if (digitalRead(BOOT_PIN) == LOW) {
+      vTaskDelay(pdMS_TO_TICKS(30));             // debounce
+      if (digitalRead(BOOT_PIN) == LOW && (!isAPMode || apPendingOff))
+        startAP();
     }
 
-    // STA Mode
-    if (connecting)
-    {
-      if (WiFi.status() == WL_CONNECTED)
-      {
+    // /connect was requested: start the connection (non-blocking)
+    if (connectRequested) {
+      connectRequested = false;
+      connecting = true;
+      connect_start_ms = millis();
+      connectToWiFi();
+    }
+
+    // Waiting for the router (max 10 s), AP is still running
+    if (connecting) {
+      if (WiFi.status() == WL_CONNECTED) {
+        newIP = WiFi.localIP().toString();
         Serial.print("STA IP address: ");
-        Serial.println(WiFi.localIP());
-        isWifiConnected = true; // Internet access
-
-        xSemaphoreGive(xBinarySemaphoreInternet);
-
-        isAPMode = false;
+        Serial.println(newIP);
+        isWifiConnected = true;
+        xSemaphoreGive(xBinarySemaphoreInternet);   // signal: Internet ready
+        connState = CS_CONNECTED;
         connecting = false;
+        apPendingOff = true;                        // AP stays until result is delivered
+        connected_ms = millis();
       }
-      else if (millis() - connect_start_ms > 10000)
-      { // timeout 10s
-        Serial.println("WiFi connect failed! Back to AP.");
-        startAP(); // resets flags
+      else if (millis() - connect_start_ms > 10000) {
+        Serial.println("WiFi connect failed! Staying in AP.");
+        WiFi.disconnect();
+        WiFi.mode(WIFI_AP);                         // drop STA, keep the AP running
+        connecting = false;
+        isWifiConnected = false;
+        connState = CS_FAILED;                      // page will show "failed"
       }
     }
 
-    vTaskDelay(pdMS_TO_TICKS(20)); // avoid watchdog reset
+    // Switch the AP off only after the page read the result (1.5 s grace), or after 20 s
+    if (apPendingOff) {
+      bool graceOver = resultDelivered && (millis() - delivered_ms > 1500);
+      bool timedOut  = (millis() - connected_ms > 20000);
+      if (graceOver || timedOut) {
+        Serial.println("Result delivered, switching AP off -> STA only");
+        WiFi.softAPdisconnect(true);
+        WiFi.mode(WIFI_STA);
+        isAPMode = false;
+        apPendingOff = false;
+      }
+    }
+
+    vTaskDelay(pdMS_TO_TICKS(20));
   }
 }
