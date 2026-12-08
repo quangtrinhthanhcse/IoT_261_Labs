@@ -113,7 +113,7 @@ String mainPage()
       <h1>📊 ESP32 Dashboard</h1>
       <div class="sensor">
         🌡️ Nhiệt độ: <span id="temp">)rawliteral" +
-         String(temperature) + R"rawliteral(</span> &deg;C
+         String(temperature) + R"rawliteral( &deg;C (Bình thường)</span>
       </div>
       <div class="sensor">
         💧 Độ ẩm: <span id="hum">)rawliteral" +
@@ -131,6 +131,26 @@ String mainPage()
     </div>
 
     <script>
+      const T_LIMIT = {
+        caution: 30,
+        warning: 35,
+        danger: 40
+      };
+
+      const T_LEVELS = {
+        normal:  { label: "Bình thường", color: "#00FFCC", icon: "" },
+        caution: { label: "Chú ý",       color: "#FFE066", icon: "" },
+        warning: { label: "Cảnh báo",    color: "#FF9F43", icon: "⚠ " },
+        danger:  { label: "Nguy hiểm",   color: "#FF4D4D", icon: "⚠ " }
+      };
+
+      function getTempState(temp) {
+        if (temp >= T_LIMIT.danger)  return T_LEVELS.danger;
+        if (temp >= T_LIMIT.warning) return T_LEVELS.warning;
+        if (temp >= T_LIMIT.caution) return T_LEVELS.caution;
+        return T_LEVELS.normal;
+      }
+
       function toggleLED(id) {
         fetch('/toggle?led='+id)
           .then(response=>response.json())
@@ -144,7 +164,13 @@ String mainPage()
         fetch('/sensors')
           .then(res=>res.json())
           .then(d=>{
-            document.getElementById('temp').innerText=d.temp;
+            // Khối xử lý #temp (Bài 2)
+            const tempEl = document.getElementById('temp');
+            const state = getTempState(d.temp);
+            tempEl.style.color = state.color;
+            tempEl.innerText = `${state.icon}${d.temp} °C (${state.label})`;
+
+            // Khối xử lý #hum (Giữ nguyên cho Thành viên 3)
             document.getElementById('hum').innerText=d.hum;
           });
       },3000);
@@ -274,7 +300,7 @@ String settingsPage()
             document.getElementById('msg').innerText = msg;
           });
       };
-    </script>
+    </>
   </body>
   </html>
   )rawliteral";
