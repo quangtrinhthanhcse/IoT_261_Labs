@@ -112,7 +112,7 @@ String mainPage()
     <div class="container">
       <h1>📊 ESP32 Dashboard</h1>
       <div class="sensor">
-        🌡️ Nhiệt độ: <span id="temp">)rawliteral" +
+        🌡️ Nhiệt độ (TB của 10): <span id="temp">)rawliteral" +
          String(temperature) + R"rawliteral( &deg;C (Bình thường)</span>
       </div>
       <div class="sensor">
@@ -300,7 +300,7 @@ String settingsPage()
             document.getElementById('msg').innerText = msg;
           });
       };
-    </>
+    </script>
   </body>
   </html>
   )rawliteral";
