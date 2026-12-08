@@ -122,7 +122,7 @@ String mainPage()
       <h1>📊 ESP32 Dashboard</h1>
       <div class="sensor">
         🌡️ Nhiệt độ (TB của 10): <span id="temp">)rawliteral" +
-         String(temperature) + R"rawliteral(</span> &deg;C
+         String(temperature) + R"rawliteral(&deg;C</span> 
       </div>
       <div class="sensor">
         💧 Độ ẩm (TB của 10): <span id="hum">)rawliteral" +
