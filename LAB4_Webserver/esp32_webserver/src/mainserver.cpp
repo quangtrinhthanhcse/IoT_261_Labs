@@ -12,6 +12,10 @@ WebServer server(80);
 unsigned long connect_start_ms = 0;
 bool connecting = false;
 
+const float H_DRY    = 30.0f;
+const float H_HUMID  = 60.0f;
+const float H_DANGER = 70.0f;
+const float H_HYST   = 1.0f;
 
 String mainPage()
 {
@@ -149,6 +153,13 @@ String mainPage()
         danger:  { label: "Nguy hiểm",   color: "#FF4D4D", icon: "⚠ " }
       };
 
+      const HUM_STYLE = {
+        ok:     { color: '#00FFCC', icon: '' },
+        dry:    { color: '#FFE066', icon: '' },
+        humid:  { color: '#FF9F43', icon: '⚠ ' },
+        danger: { color: '#FF4D4D', icon: '⚠ ' }
+      };
+
       function getTempState(temp) {
         if (temp >= T_LIMIT.danger)  return T_LEVELS.danger;
         if (temp >= T_LIMIT.warning) return T_LEVELS.warning;
@@ -176,7 +187,10 @@ String mainPage()
             tempEl.innerText = `${state.icon}${d.temp} °C (${state.label})`;
 
             // Khối xử lý #hum (Giữ nguyên cho Thành viên 3)
-            document.getElementById('hum').innerText=d.hum;
+            const humEl = document.getElementById('hum');
+            const humState = HUM_STYLE[d.hum_level] || HUM_STYLE.ok;
+            humEl.style.color = humState.color;
+            humEl.innerText = humState.icon + Number(d.hum).toFixed(2);
           });
       },3000);
     </script>
@@ -332,13 +346,73 @@ void handleToggle()
                   "\",\"led2\":\"" + String(led2_state ? "ON" : "OFF") + "\"}");
 }
 
-void handleSensors(){
+const char *humLevel(float h)
+{
+  static const char *current_level = nullptr;
+
+  if (current_level == nullptr)
+  {
+    if (h < H_DRY)          current_level = "dry";
+    else if (h >= H_DANGER) current_level = "danger";
+    else if (h >= H_HUMID)  current_level = "humid";
+    else                    current_level = "ok";
+    return current_level;
+  }
+
+  if (strcmp(current_level, "dry") == 0)
+  {
+    if (h >= H_DANGER)            current_level = "danger";
+    else if (h >= H_HUMID)        current_level = "humid";
+    else if (h >= H_DRY + H_HYST) current_level = "ok";
+  }
+  else if (strcmp(current_level, "ok") == 0)
+  {
+    if (h < H_DRY)                current_level = "dry";
+    else if (h >= H_DANGER)       current_level = "danger";
+    else if (h >= H_HUMID)        current_level = "humid";
+  }
+  else if (strcmp(current_level, "humid") == 0)
+  {
+    if (h < H_DRY)                 current_level = "dry";
+    else if (h < H_HUMID - H_HYST) current_level = "ok";
+    else if (h >= H_DANGER)        current_level = "danger";
+  }
+  else if (strcmp(current_level, "danger") == 0)
+  {
+    if (h < H_DRY)                  current_level = "dry";
+    else if (h < H_HUMID - H_HYST)  current_level = "ok";
+    else if (h < H_DANGER - H_HYST) current_level = "humid";
+  }
+
+  return current_level;
+}
+
+void handleSensors()
+{
   float t = 0, h = 0;
-  if (!getAverage(&t, &h)) {
+  if (!getAverage(&t, &h))
+  {
     t = glob_temperature;
     h = glob_humidity;
   }
-  String json = "{\"temp\":" + String(t) + ",\"hum\":" + String(h) + "}";
+
+  const char *level = humLevel(h);
+
+  static String prev_level = "";
+  if (prev_level == "")
+  {
+    prev_level = level;
+  }
+  else if (prev_level != level)
+  {
+    Serial.printf("[HUM] level %s -> %s (%.1f %%)\n", prev_level.c_str(), level, h);
+    prev_level = level;
+  }
+
+  char json[96];
+  snprintf(json, sizeof(json),
+           "{\"temp\":%.2f,\"hum\":%.2f,\"hum_level\":\"%s\"}",
+           t, h, level);
   server.send(200, "application/json", json);
 }
 
